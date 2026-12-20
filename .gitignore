@@ -23,10 +23,11 @@ dist-ssr
 *.sln
 *.sw?
   
-# Custom Exclusions  
-out/  
-graphify-out/  
-*.md  
-forge.config.cjs  
-.opencode  
-release/ 
+# Custom Exclusions
+out/
+graphify-out/
+forge.config.cjs
+.opencode
+release/
+src-tauri/target/
+
