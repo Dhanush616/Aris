@@ -2,11 +2,15 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from '../Icons';
 import { BOARD_THEMES } from '../../utils/chessHelpers';
 import {
+  isTauriRuntime,
   pickDirectory,
   pickOpenDbFile,
   pickSaveDbFile,
   pickWeightsFile,
+  pickWhisperBinary,
+  pickWhisperModel,
 } from '../../services/tauriBridge';
+import { VOICE_MODEL_OPTIONS } from '../../services/voiceService';
 
 const PRIORITY_UCI = [
   'Threads',
@@ -71,6 +75,11 @@ export default function SettingsModal({
   appliedOptions,
   onApplyUciOption,
   onTriggerUciButton,
+  // Voice settings
+  voiceSettings,
+  setVoiceSettings,
+  voiceRuntimeStatus,
+  onPreloadVoiceModel,
 }) {
   const [tab, setTab] = useState('board');
   const [uciFilter, setUciFilter] = useState('');
@@ -140,6 +149,7 @@ export default function SettingsModal({
             { id: 'general', icon: 'tune', label: 'General' },
             { id: 'board', icon: 'grid_on', label: 'Board' },
             { id: 'engines', icon: 'memory', label: 'Engines' },
+            { id: 'voice', icon: 'mic', label: 'Voice' },
           ].map((item) => (
             <button
               key={item.id}
@@ -314,8 +324,9 @@ export default function SettingsModal({
                   <span className="aris-side-heading">Shortcuts &amp; Drawing</span>
                   <div className="aris-shortcuts-grid">
                     {[
-                      ['Space / P', 'Pause or resume engines'],
+                      ['Space / P', 'Play / pause replay (Ctrl for engine)'],
                       ['1 – 5', 'Play candidate line #1–#5'],
+                      ['V (Hold)', 'Voice-to-Move Push-to-Talk'],
                       ['T', 'Toggle opponent threat arrow'],
                       ['F', 'Flip board'],
                       ['← / →', 'Previous / next move'],
@@ -688,6 +699,241 @@ export default function SettingsModal({
                     </div>
                   </div>
                 )}
+              </div>
+            )}
+
+            {tab === 'voice' && voiceSettings && (
+              <div className="aris-settings-stack">
+                <div className="aris-settings-block">
+                  <span className="aris-side-heading">100% Offline Speech Engine</span>
+                  <div className="aris-seg-inline" style={{ width: '100%' }}>
+                    {[
+                      { id: 'parakeet', label: 'Parakeet TDT (Fastest)', desktopOnly: true },
+                      { id: 'native', label: 'whisper.cpp', desktopOnly: true },
+                      { id: 'builtin', label: 'Browser Whisper', desktopOnly: false },
+                    ].map((opt) => {
+                      const disabled = opt.desktopOnly && !isTauriRuntime();
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          disabled={disabled}
+                          style={{ flex: 1 }}
+                          className={`aris-seg-item ${voiceSettings.backend === opt.id ? 'active' : ''}`}
+                          onClick={() =>
+                            setVoiceSettings((prev) => ({
+                              ...prev,
+                              backend: opt.id,
+                              userChoseBrowserWhisper: opt.id === 'builtin',
+                            }))
+                          }
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="aris-body-muted">
+                    {voiceSettings.backend === 'parakeet'
+                      ? 'NVIDIA Parakeet TDT 0.6B v3 (INT8) runs natively in Rust via ONNX Runtime — ~60–180ms per command with SOTA English accuracy and zero 30s Whisper padding.'
+                      : voiceSettings.backend === 'native'
+                        ? 'Connect your own local whisper-server.exe + GGML .bin model managed natively by Aris.'
+                        : 'Fallback WebGPU/WASM Whisper running inside the WebView (slower than Native Parakeet).'}
+                  </div>
+                </div>
+
+                {voiceSettings.backend === 'parakeet' && (
+                  <div className="aris-settings-block border-top">
+                    <div className="aris-hw-banner">
+                      <div className="aris-hw-line">
+                        <strong>NVIDIA Parakeet TDT 0.6B v3 (INT8)</strong>
+                        <span>~660 MB · One-time local cache</span>
+                      </div>
+                      <div className="aris-hw-line muted">
+                        <span>Native multi-threaded Rust ONNX Runtime (20–30× real-time on CPU)</span>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {voiceSettings.backend === 'builtin' && (
+                  <>
+                    <div className="aris-settings-block border-top">
+                      <span className="aris-side-heading">Browser Whisper Model</span>
+                      <div className="aris-voice-model-list">
+                        {VOICE_MODEL_OPTIONS.map((m) => {
+                          const selected = voiceSettings.modelKey === m.id;
+                          return (
+                            <button
+                              key={m.id}
+                              type="button"
+                              className={`aris-voice-model-card ${selected ? 'active' : ''}`}
+                              onClick={() =>
+                                setVoiceSettings((prev) => ({ ...prev, modelKey: m.id }))
+                              }
+                            >
+                              <div className="aris-voice-model-top">
+                                <span className="aris-label-lg">{m.label}</span>
+                                <span className="aris-mono-muted">{m.sizeLabel}</span>
+                              </div>
+                              <div className="aris-body-muted">{m.description}</div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="aris-settings-row border-top">
+                      <div>
+                        <div className="aris-label-lg">WebGPU Acceleration</div>
+                        <div className="aris-body-muted">
+                          Uses your GPU when available; falls back automatically to CPU WASM
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={voiceSettings.preferWebGpu}
+                        className={`aris-switch ${voiceSettings.preferWebGpu ? 'on' : ''}`}
+                        onClick={() =>
+                          setVoiceSettings((prev) => ({
+                            ...prev,
+                            preferWebGpu: !prev.preferWebGpu,
+                          }))
+                        }
+                      >
+                        <span className="aris-switch-knob" />
+                      </button>
+                    </div>
+                  </>
+                )}
+
+                {voiceSettings.backend === 'native' && (
+                  <div className="aris-settings-block border-top">
+                    <div className="aris-settings-row">
+                      <div>
+                        <div className="aris-label-lg">whisper-server Executable</div>
+                        <div className="aris-body-muted aris-truncate" style={{ maxWidth: '250px' }}>
+                          {voiceSettings.nativeBinaryPath || 'Not selected (whisper-server.exe)'}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="aris-btn-secondary compact"
+                        disabled={!isTauriRuntime()}
+                        onClick={async () => {
+                          const p = await pickWhisperBinary().catch(() => null);
+                          if (p) {
+                            setVoiceSettings((prev) => ({ ...prev, nativeBinaryPath: p }));
+                          }
+                        }}
+                      >
+                        Browse
+                      </button>
+                    </div>
+
+                    <div className="aris-settings-row" style={{ marginTop: '8px' }}>
+                      <div>
+                        <div className="aris-label-lg">GGML Whisper Model (.bin)</div>
+                        <div className="aris-body-muted aris-truncate" style={{ maxWidth: '250px' }}>
+                          {voiceSettings.nativeModelPath || 'Not selected (e.g. ggml-large-v3-turbo-q5_0.bin)'}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="aris-btn-secondary compact"
+                        disabled={!isTauriRuntime()}
+                        onClick={async () => {
+                          const p = await pickWhisperModel().catch(() => null);
+                          if (p) {
+                            setVoiceSettings((prev) => ({ ...prev, nativeModelPath: p }));
+                          }
+                        }}
+                      >
+                        Browse
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <div className="aris-settings-row border-top">
+                  <div>
+                    <div className="aris-label-lg">Model Status</div>
+                    <div className="aris-body-muted">
+                      {voiceRuntimeStatus?.loading
+                        ? `${voiceRuntimeStatus.statusText || 'Loading…'}${
+                            voiceRuntimeStatus.loadProgress
+                              ? ` (${voiceRuntimeStatus.loadProgress}%)`
+                              : ''
+                          }`
+                        : voiceRuntimeStatus?.ready
+                          ? `Ready · ${voiceRuntimeStatus.readyLabel || voiceSettings.backend} (${(
+                              voiceRuntimeStatus.device || 'native'
+                            ).toUpperCase()})`
+                          : 'Downloads & caches locally on first use'}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="aris-btn-secondary compact"
+                    disabled={Boolean(voiceRuntimeStatus?.loading)}
+                    onClick={onPreloadVoiceModel}
+                  >
+                    {voiceRuntimeStatus?.loading
+                      ? 'Loading…'
+                      : voiceRuntimeStatus?.ready
+                        ? 'Reload'
+                        : 'Download & Load'}
+                  </button>
+                </div>
+
+                <div className="aris-settings-row border-top">
+                  <div>
+                    <div className="aris-label-lg">Hands-Free Pause Window</div>
+                    <div className="aris-body-muted">
+                      Silence before auto-executing (Hold V Push-to-Talk executes instantly on release)
+                    </div>
+                  </div>
+                  <div className="aris-seg-inline">
+                    {[
+                      { label: '0.35s', ms: 350 },
+                      { label: '0.48s', ms: 480 },
+                      { label: '0.80s', ms: 800 },
+                    ].map((s) => (
+                      <button
+                        key={s.ms}
+                        type="button"
+                        className={`aris-seg-item ${
+                          voiceSettings.silenceHangoverMs === s.ms ? 'active' : ''
+                        }`}
+                        onClick={() =>
+                          setVoiceSettings((prev) => ({ ...prev, silenceHangoverMs: s.ms }))
+                        }
+                      >
+                        {s.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="aris-settings-block border-top">
+                  <span className="aris-side-heading">Example Complex Commands</span>
+                  <div className="aris-shortcuts-grid">
+                    {[
+                      ['Move chain', '“e4 e5 knight f3 knight c6 bishop b5”'],
+                      ['Jump + Line', '“go back to move number 10 and play the 3rd line”'],
+                      ['Deep PV', '“play the 2nd line 4 moves deep”'],
+                      ['Branching', '“go back 3 moves and play bishop c4”'],
+                      ['Controls', '“flip board”, “show threat”, “pause engine”, “undo that”'],
+                      ['Push-to-Talk', 'Hold V while speaking, release to execute immediately'],
+                    ].map(([k, desc]) => (
+                      <div key={k} className="aris-shortcut-row">
+                        <span className="aris-kbd-pill">{k}</span>
+                        <span className="aris-body-muted">{desc}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
               </div>
             )}
           </div>

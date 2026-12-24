@@ -309,6 +309,8 @@ export const ChessCanvas = React.memo(function ChessCanvas({
   arrows = [],
   interactive = true,
   allowedColor = null, // null = both sides, 'w' or 'b' in Play vs Engine
+  voiceTargetSquare = null,
+  clearDrawingsTick = 0,
   onMove,
   onWheelNavigate,
 }) {
@@ -352,6 +354,7 @@ export const ChessCanvas = React.memo(function ChessCanvas({
     arrows,
     interactive,
     allowedColor,
+    voiceTargetSquare,
   });
   propsRef.current = {
     fen,
@@ -364,6 +367,7 @@ export const ChessCanvas = React.memo(function ChessCanvas({
     arrows,
     interactive,
     allowedColor,
+    voiceTargetSquare,
   };
 
   const drawBoard = () => {
@@ -447,6 +451,17 @@ export const ChessCanvas = React.memo(function ChessCanvas({
         if (!isPreviewing && inter.selectedSq === sq) {
           ctx.fillStyle = SELECTED_WASH;
           ctx.fillRect(x, y, sqSize, sqSize);
+        }
+
+        if (!isPreviewing && propsRef.current.voiceTargetSquare === sq) {
+          ctx.save();
+          ctx.fillStyle = 'rgba(10, 132, 255, 0.24)';
+          ctx.fillRect(x, y, sqSize, sqSize);
+          ctx.strokeStyle = 'rgba(10, 132, 255, 0.92)';
+          ctx.lineWidth = Math.max(2.2, sqSize * 0.048);
+          const inset = ctx.lineWidth / 2;
+          ctx.strokeRect(x + inset, y + inset, sqSize - ctx.lineWidth, sqSize - ctx.lineWidth);
+          ctx.restore();
         }
 
         // Right-click custom square highlight (or live press preview)
@@ -797,7 +812,19 @@ export const ChessCanvas = React.memo(function ChessCanvas({
   useEffect(() => {
     requestDraw();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [previewState, lastMove, boardFlipped, boardColors, showCoordinates, arrows]);
+  }, [previewState, lastMove, boardFlipped, boardColors, showCoordinates, arrows, voiceTargetSquare]);
+
+  useEffect(() => {
+    if (!clearDrawingsTick) return;
+    const inter = interactionRef.current;
+    inter.userHighlights.clear();
+    inter.userArrows.clear();
+    inter.rightDrawing = false;
+    inter.rightStartSq = null;
+    inter.rightCurrSq = null;
+    requestDraw();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clearDrawingsTick]);
 
   const selectSquare = (sq) => {
     const inter = interactionRef.current;

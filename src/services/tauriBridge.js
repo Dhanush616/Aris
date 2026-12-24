@@ -187,3 +187,85 @@ export async function fileExists(path) {
   if (!isTauriRuntime()) return false;
   return invoke('file_exists', { path });
 }
+
+export async function pickWhisperBinary() {
+  const selected = await open({
+    title: 'Select whisper-server Executable (whisper.cpp)',
+    multiple: false,
+    directory: false,
+    filters: [
+      { name: 'Executables', extensions: ['exe', 'bin', 'app'] },
+      { name: 'All Files', extensions: ['*'] },
+    ],
+  });
+  return typeof selected === 'string' ? selected : null;
+}
+
+export async function pickWhisperModel() {
+  const selected = await open({
+    title: 'Select GGML Whisper Model (.bin)',
+    multiple: false,
+    directory: false,
+    filters: [
+      { name: 'GGML Whisper Model', extensions: ['bin', 'gguf'] },
+      { name: 'All Files', extensions: ['*'] },
+    ],
+  });
+  return typeof selected === 'string' ? selected : null;
+}
+
+export async function startWhisperServer(binaryPath, modelPath, threads = 4) {
+  if (!isTauriRuntime()) {
+    throw new Error('Native whisper-server requires the Aris desktop app.');
+  }
+  return invoke('start_whisper_server', { binaryPath, modelPath, threads });
+}
+
+export async function stopWhisperServer() {
+  if (!isTauriRuntime()) return;
+  return invoke('stop_whisper_server');
+}
+
+export async function getWhisperServerStatus() {
+  if (!isTauriRuntime()) return { running: false };
+  return invoke('get_whisper_server_status');
+}
+
+export async function transcribeWhisperServer(samples, prompt = '') {
+  if (!isTauriRuntime()) {
+    throw new Error('Native whisper-server requires the Aris desktop app.');
+  }
+  return invoke('transcribe_whisper_server', {
+    samples: Array.from(samples),
+    prompt,
+  });
+}
+
+export async function getParakeetStatus() {
+  if (!isTauriRuntime()) return { downloaded: false, loaded: false };
+  return invoke('get_parakeet_status');
+}
+
+export async function initParakeet() {
+  if (!isTauriRuntime()) {
+    throw new Error('Native Parakeet TDT requires the Aris desktop app.');
+  }
+  return invoke('init_parakeet');
+}
+
+export async function transcribeParakeet(pcmB64, hotwords = []) {
+  if (!isTauriRuntime()) {
+    throw new Error('Native Parakeet TDT requires the Aris desktop app.');
+  }
+  return invoke('transcribe_parakeet', { pcmB64, hotwords });
+}
+
+export async function unloadParakeet() {
+  if (!isTauriRuntime()) return;
+  return invoke('unload_parakeet');
+}
+
+export async function onParakeetProgress(handler) {
+  if (!isTauriRuntime()) return () => {};
+  return listen('voice://parakeet-progress', (event) => handler(event.payload));
+}

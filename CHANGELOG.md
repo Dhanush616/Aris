@@ -1,5 +1,14 @@
 # Changelog
 
+## v3.0.0 (Mark 3)
+
+### Offline Voice-to-Move & Multi-Step Chess Command Engine
+- **Native Rust NVIDIA Parakeet TDT 0.6B v3 (INT8):** Built-in pure-Rust ONNX Runtime (`ort`) speech engine (`nemo128.onnx` + `encoder-model.int8.onnx` + `decoder_joint-model.int8.onnx` + `vocab.txt`) running 100% locally offline at ~60–180 ms per command with zero 30-second Whisper padding.
+- **Acoustic Edge Padding & All-Legal-Moves Shallow Fusion:** Adds 160 ms lead / 240 ms tail padding and margin-gated hotword logit boosting across all legal moves equally so sideline and short moves (`a3`, `h4`, `g4`, `b4`, `f3`, `Na3`, `Nh3`, `Ke2`, `Rg1`) decode cleanly.
+- **Stateful Multi-Step Command Compiler & Beam-Search Move-Chain Decoder:** Understands complex spoken streams end to end — multi-move sequences (`"play e4 e5 knight f3 knight c6 bishop b5"`), move-number jumping (`"go back to move number 10"`), engine candidate lines (`"play the 3rd line"`, `"play the 2nd line 4 moves deep"`, `"go back to move number 10 and play the 3rd line"`), self-corrections (`"actually wait..."`), phonetic homophone recovery, and workspace controls (`flip board`, `show threat`, `pause engine`, `promote/delete variation`, `undo that`).
+- **Hands-Free Adaptive VAD + Push-to-Talk (`Hold V`):** 16 kHz AudioWorklet capture with 280 ms pre-roll ring buffer, adaptive ambient noise floor, trailing silence trimming, and zero-wait Push-to-Talk.
+- **Morphed Voice-to-Move Listening Capsule & Settings → Voice:** Reactive 7-bar monochrome waveform, live `"transcript" → action` badge with latency readout, target-square blue board halo, 10-step Voice Undo stack, and optional local `whisper-server.exe` or Browser Whisper fallback backends.
+
 ## v2.0.0
 
 ### Architecture & Engine Backend

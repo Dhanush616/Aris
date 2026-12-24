@@ -1,8 +1,16 @@
-# Aris v2.0
+# Aris v3.0
 
-A fast, minimalist, hardware-aware desktop chess GUI built with **React**, **Vite**, and **Tauri v2 (Rust)**. Aris orchestrates both **CPU-NNUE** (Stockfish, Obsidian, PlentyChess, Berserk, Komodo Dragon, Petrucia, etc.) and **GPU-MCTS** (Leela Chess Zero / Lc0, Ceres, Maia) UCI chess engines with safe resource budgeting and a distraction-free dark interface.
+A fast, minimalist, hardware-aware desktop chess GUI built with **React**, **Vite**, and **Tauri v2 (Rust)**. Aris orchestrates both **CPU-NNUE** (Stockfish, Obsidian, PlentyChess, Berserk, Komodo Dragon, Petrucia, etc.) and **GPU-MCTS** (Leela Chess Zero / Lc0, Ceres, Maia) UCI chess engines with safe resource budgeting, **100% offline Voice-to-Move**, and a distraction-free dark interface.
 
-## Highlights in v2.0
+## Highlights in v3.0 (Mark 3)
+
+### 100% Offline Voice-to-Move & Multi-Step Chess Commands
+- **Native Rust Parakeet TDT 0.6B v3 (INT8):** Built-in multi-threaded ONNX Runtime speech engine running locally at ~60–180 ms per command with acoustic edge padding and all-legal-moves shallow-fusion logit biasing.
+- **Complex Stream Understanding:** Speak multi-move chains (`"e4 e5 knight f3 knight c6 bishop b5"`), jump to moves (`"go back to move number 10"`), execute engine lines (`"play the 3rd line"`, `"go back to move 10 and play the 2nd line 4 moves deep"`), or control the board (`"flip board"`, `"show threat"`, `"undo that"`).
+- **Hands-Free VAD & Push-to-Talk (`Hold V`):** Click the Mic icon on the control capsule for continuous hands-free listening, or hold `V` for zero-wait Push-to-Talk with live waveform, latency readout, blue target halo, and one-click Undo.
+- **Flexible Offline Backends:** Choose Native Parakeet TDT (default), optional local `whisper-server.exe` (`whisper.cpp`), or Browser Whisper (WebGPU/WASM) in **Settings → Voice**.
+
+## Highlights from v2.0
 
 ### Native Tauri v2 + Multi-Engine Architecture
 - **Rust Async UCI Orchestrator:** Non-blocking Tokio engine I/O, `readyok` synchronization, zero per-move Hash resets, Windows Job Object cleanup, and 60 ms coalesced UI updates.
@@ -34,6 +42,7 @@ A fast, minimalist, hardware-aware desktop chess GUI built with **React**, **Vit
 | `Space` / `P` | Play / pause move playback |
 | `Ctrl+Space` / `Ctrl+P` | Pause / resume engine(s) |
 | `1` – `5` | Play candidate line `#1` – `#5` |
+| `V` (Hold) | Voice-to-Move Push-to-Talk |
 | `F` | Flip board |
 | `T` | Toggle opponent threat arrow |
 | `Ctrl+C` / `Ctrl+V` | Copy FEN / direct paste FEN or PGN |

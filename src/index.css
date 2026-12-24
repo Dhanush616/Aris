@@ -1019,6 +1019,260 @@ textarea {
   cursor: not-allowed;
 }
 
+/* Morphed Voice-to-Move Listening Capsule (Stitch Apple HIG) */
+@keyframes aris-voice-bar-pulse {
+  0%,
+  100% {
+    transform: scaleY(0.32);
+    opacity: 0.6;
+  }
+  50% {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+}
+
+@keyframes aris-mic-glow {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(10, 132, 255, 0.45);
+  }
+  50% {
+    box-shadow: 0 0 0 6px rgba(10, 132, 255, 0);
+  }
+}
+
+.aris-voice-capsule {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  max-width: 100%;
+  min-height: 42px;
+  padding: 4px 8px 4px 5px;
+  border-radius: 9999px;
+  background: var(--dark-surface-toolbar);
+  backdrop-filter: blur(18px);
+  border: 1px solid rgba(10, 132, 255, 0.55);
+  box-shadow: 0 0 18px rgba(10, 132, 255, 0.22), 0 10px 26px rgba(0, 0, 0, 0.4);
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.aris-voice-capsule.is-error {
+  border-color: rgba(255, 69, 58, 0.6);
+  box-shadow: 0 0 16px rgba(255, 69, 58, 0.18), 0 10px 26px rgba(0, 0, 0, 0.4);
+}
+
+.aris-voice-mic-circle {
+  width: 32px;
+  height: 32px;
+  border-radius: 9999px;
+  border: none;
+  background: var(--dark-primary);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: opacity 0.12s ease, transform 0.12s ease, background-color 0.15s ease;
+}
+
+.aris-voice-mic-circle:hover {
+  opacity: 0.92;
+}
+
+.aris-voice-mic-circle.is-speaking {
+  animation: aris-mic-glow 1.2s ease-in-out infinite;
+}
+
+.aris-voice-mic-circle.is-idle {
+  background: var(--dark-surface-control);
+  color: var(--dark-on-surface-secondary);
+}
+
+.aris-voice-body {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+  padding: 0 2px;
+}
+
+.aris-voice-wave {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  height: 16px;
+  flex-shrink: 0;
+}
+
+.aris-voice-bar {
+  width: 2px;
+  height: 15px;
+  border-radius: 9999px;
+  background: var(--dark-on-surface);
+  transform-origin: center;
+  transition: transform 70ms linear;
+  opacity: 0.85;
+}
+
+.aris-voice-wave.is-thinking .aris-voice-bar {
+  animation: aris-voice-bar-pulse 0.95s ease-in-out infinite;
+}
+
+.aris-voice-status-text {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--dark-on-surface-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.aris-voice-error-text {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--dark-blunder);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.aris-voice-progress-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 180px;
+  max-width: 310px;
+}
+
+.aris-voice-progress-track {
+  width: 100%;
+  height: 3px;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+
+.aris-voice-progress-fill {
+  height: 100%;
+  border-radius: 9999px;
+  background: var(--dark-primary);
+  transition: width 120ms ease;
+}
+
+.aris-voice-result-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.aris-voice-quote {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--dark-on-surface-secondary);
+  max-width: 210px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.aris-voice-arrow {
+  color: var(--dark-on-surface-tertiary);
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
+.aris-voice-badge {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--dark-on-primary-container);
+  background: var(--dark-primary-container);
+  padding: 2px 8px;
+  border-radius: 9999px;
+  max-width: 195px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex-shrink: 0;
+}
+
+.aris-voice-unmatched {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--dark-mistake);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.aris-voice-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.aris-voice-undo-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 9999px;
+  border: 1px solid var(--dark-outline);
+  background: var(--dark-surface-card);
+  color: var(--dark-on-surface);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.12s ease;
+}
+
+.aris-voice-undo-btn:hover {
+  background: var(--dark-surface-control);
+}
+
+/* Settings -> Voice Model Cards */
+.aris-voice-model-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.aris-voice-model-card {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  text-align: left;
+  padding: 9px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--dark-outline-hairline);
+  background: var(--dark-surface-card);
+  cursor: pointer;
+  transition: border-color 0.12s ease, background-color 0.12s ease;
+}
+
+.aris-voice-model-card:hover {
+  background: var(--dark-surface-elevated);
+}
+
+.aris-voice-model-card.active {
+  border-color: var(--dark-primary);
+  background: rgba(10, 132, 255, 0.12);
+}
+
+.aris-voice-model-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
 /* Horizontal Eval Graph Strip (72px tall, exact board width) */
 .aris-eval-strip {
   position: relative;

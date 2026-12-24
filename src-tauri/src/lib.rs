@@ -1,10 +1,12 @@
 mod engine;
 mod hardware;
+mod parakeet;
 mod polyglot;
 mod presets;
 mod storage;
 mod telemetry;
 mod uci;
+mod voice;
 
 use std::collections::HashMap;
 use tauri::{AppHandle, Manager, State};
@@ -13,11 +15,13 @@ use engine::{EngineManager, EngineMetadata, DEFAULT_SLOT_ID};
 use hardware::{detect_hardware, HardwareProfile};
 use presets::{compute_preset_budgeted, PresetPlan, SafeLimits};
 use telemetry::TelemetryManager;
+use voice::{ParakeetStatus, VoiceServerManager, WhisperServerStatus, WhisperTranscriptResult};
 
 struct AppState {
     hardware: HardwareProfile,
     engine: EngineManager,
     telemetry: TelemetryManager,
+    voice: VoiceServerManager,
 }
 
 fn resolve_slot(slot_id: Option<String>) -> String {
@@ -223,9 +227,72 @@ fn probe_polyglot_book(path: String, fen: String) -> Result<Vec<polyglot::Polygl
     polyglot::probe_book(&path, &fen)
 }
 
+#[tauri::command]
+async fn start_whisper_server(
+    state: State<'_, AppState>,
+    binary_path: String,
+    model_path: String,
+    threads: Option<u32>,
+) -> Result<WhisperServerStatus, String> {
+    state.voice.start(binary_path, model_path, threads).await
+}
+
+#[tauri::command]
+async fn stop_whisper_server(state: State<'_, AppState>) -> Result<(), String> {
+    state.voice.stop().await
+}
+
+#[tauri::command]
+async fn get_whisper_server_status(state: State<'_, AppState>) -> Result<WhisperServerStatus, String> {
+    Ok(state.voice.status().await)
+}
+
+#[tauri::command]
+async fn transcribe_whisper_server(
+    state: State<'_, AppState>,
+    samples: Vec<f32>,
+    prompt: Option<String>,
+) -> Result<WhisperTranscriptResult, String> {
+    state
+        .voice
+        .transcribe(samples, prompt.unwrap_or_default())
+        .await
+}
+
+#[tauri::command]
+fn get_parakeet_status(app: AppHandle, state: State<'_, AppState>) -> ParakeetStatus {
+    state.voice.parakeet_status(&app)
+}
+
+#[tauri::command]
+async fn init_parakeet(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<ParakeetStatus, String> {
+    state.voice.init_parakeet(app).await
+}
+
+#[tauri::command]
+async fn transcribe_parakeet(
+    state: State<'_, AppState>,
+    pcm_b64: String,
+    hotwords: Option<Vec<String>>,
+) -> Result<WhisperTranscriptResult, String> {
+    state
+        .voice
+        .transcribe_parakeet(pcm_b64, hotwords.unwrap_or_default())
+        .await
+}
+
+#[tauri::command]
+fn unload_parakeet(state: State<'_, AppState>) {
+    state.voice.unload_parakeet();
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let hw = detect_hardware();
+    let voice = VoiceServerManager::new(hw.physical_cores);
     let engine = EngineManager::new(hw.clone());
     let telemetry = TelemetryManager::new(engine.active_pids_handle());
 
@@ -235,6 +302,7 @@ pub fn run() {
             hardware: hw,
             engine,
             telemetry,
+            voice,
         })
         .invoke_handler(tauri::generate_handler![
             get_hardware_profile,
@@ -255,6 +323,14 @@ pub fn run() {
             write_db_file,
             file_exists,
             probe_polyglot_book,
+            start_whisper_server,
+            stop_whisper_server,
+            get_whisper_server_status,
+            transcribe_whisper_server,
+            get_parakeet_status,
+            init_parakeet,
+            transcribe_parakeet,
+            unload_parakeet,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Aris Tauri application")
@@ -263,6 +339,7 @@ pub fn run() {
                 let state = app_handle.state::<AppState>();
                 tauri::async_runtime::block_on(async {
                     let _ = state.engine.unload_all().await;
+                    let _ = state.voice.stop().await;
                 });
             }
         });

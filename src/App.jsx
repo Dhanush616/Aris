@@ -28,6 +28,13 @@ import {
 } from './utils/chessHelpers';
 import { getSoundKindForMove, playChessSound } from './utils/chessAudio';
 import {
+  buildDynamicWhisperPrompt,
+  buildLegalMoveHotwords,
+  parseVoiceCommandStream,
+  resolveMoveNumberNodes,
+} from './utils/voiceCommandEngine';
+import { VoiceEngineService } from './services/voiceService';
+import {
   applyPreset,
   engineNewGame,
   fileExists,
@@ -1705,6 +1712,101 @@ export default function App() {
     }));
   }, []);
 
+  // ── Voice-to-Move State & Native Parakeet TDT / Whisper Engine ────────────
+  const [voiceSettings, setVoiceSettings] = useState(() => {
+    const saved = readJson('aris_voice_settings', {});
+    const defaultBackend = isTauriRuntime() ? 'parakeet' : 'builtin';
+    // Auto-migrate previous slow default ('builtin' + 'small.en') on desktop to fast Native Parakeet TDT
+    const migratedBackend =
+      !saved.backend || (isTauriRuntime() && saved.backend === 'builtin' && !saved.userChoseBrowserWhisper)
+        ? defaultBackend
+        : saved.backend;
+    const migratedHangover =
+      !saved.silenceHangoverMs || saved.silenceHangoverMs === 950 ? 480 : saved.silenceHangoverMs;
+    return {
+      backend: migratedBackend,
+      modelKey: saved.modelKey || 'base.en',
+      preferWebGpu: saved.preferWebGpu !== false,
+      nativeBinaryPath: saved.nativeBinaryPath || '',
+      nativeModelPath: saved.nativeModelPath || '',
+      silenceHangoverMs: migratedHangover,
+      userChoseBrowserWhisper: Boolean(saved.userChoseBrowserWhisper),
+    };
+  });
+  const voiceSettingsRef = useRef(voiceSettings);
+  voiceSettingsRef.current = voiceSettings;
+
+  const [voiceState, setVoiceState] = useState({
+    mode: 'idle', // 'idle' | 'continuous' | 'ptt'
+    loading: false,
+    loadProgress: 0,
+    ready: false,
+    readyLabel: '',
+    device: '',
+    statusText: '',
+    isSpeaking: false,
+    audioLevel: 0,
+    transcribing: false,
+    waitingForEngine: false,
+    lastTranscript: '',
+    lastSummary: '',
+    lastLatencyMs: 0,
+    unmatched: false,
+    error: '',
+    canUndo: false,
+    capsuleBanner: false,
+  });
+  const voiceStateRef = useRef(voiceState);
+  voiceStateRef.current = voiceState;
+
+  const [voiceTargetSquare, setVoiceTargetSquare] = useState(null);
+  const [clearDrawingsTick, setClearDrawingsTick] = useState(0);
+  const voiceServiceRef = useRef(null);
+  const voiceUndoStackRef = useRef([]);
+  const voiceTargetTimerRef = useRef(null);
+  const voiceBannerTimerRef = useRef(null);
+  const pttHeldRef = useRef(false);
+  const pttWasContinuousRef = useRef(false);
+  const voiceHandlersRef = useRef({});
+  const multiEngineSlotsRef = useRef([]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('aris_voice_settings', JSON.stringify(voiceSettings));
+    } catch {
+      /* ignore */
+    }
+    voiceServiceRef.current?.configure(voiceSettings);
+  }, [voiceSettings]);
+
+  const flashVoiceTargetSquare = useCallback((sq) => {
+    if (voiceTargetTimerRef.current) {
+      clearTimeout(voiceTargetTimerRef.current);
+      voiceTargetTimerRef.current = null;
+    }
+    if (!sq) {
+      setVoiceTargetSquare(null);
+      return;
+    }
+    setVoiceTargetSquare(sq);
+    voiceTargetTimerRef.current = setTimeout(() => {
+      setVoiceTargetSquare(null);
+      voiceTargetTimerRef.current = null;
+    }, 1200);
+  }, []);
+
+  const flashVoiceBanner = useCallback((durationMs = 4200) => {
+    if (voiceBannerTimerRef.current) {
+      clearTimeout(voiceBannerTimerRef.current);
+      voiceBannerTimerRef.current = null;
+    }
+    setVoiceState((prev) => ({ ...prev, capsuleBanner: true }));
+    voiceBannerTimerRef.current = setTimeout(() => {
+      setVoiceState((prev) => ({ ...prev, capsuleBanner: false }));
+      voiceBannerTimerRef.current = null;
+    }, durationMs);
+  }, []);
+
   // ── Keyboard-First Shortcuts & Direct Clipboard FEN/PGN Paste ─────────────
   const loadImportedGameRef = useRef(null);
 
@@ -1756,10 +1858,19 @@ export default function App() {
         setNewGameOpen(false);
         setNewGameStartFen(null);
         setBoardEditorOpen(false);
+        if (voiceStateRef.current.mode !== 'idle' || voiceStateRef.current.capsuleBanner) {
+          voiceHandlersRef.current.cancelVoice?.();
+        }
         return;
       }
 
       if (isTypingTarget(e.target) || e.ctrlKey || e.metaKey || e.altKey) {
+        return;
+      }
+
+      if ((e.key === 'v' || e.key === 'V') && !e.repeat) {
+        e.preventDefault();
+        voiceHandlersRef.current.beginPushToTalk?.();
         return;
       }
 
@@ -1832,10 +1943,18 @@ export default function App() {
       }
     };
 
+    const onKeyUp = (e) => {
+      if (e.key === 'v' || e.key === 'V') {
+        voiceHandlersRef.current.endPushToTalk?.();
+      }
+    };
+
     window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
     window.addEventListener('paste', onPaste);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('paste', onPaste);
     };
   }, [
@@ -3106,6 +3225,725 @@ export default function App() {
     appliedOptions,
   ]);
 
+  multiEngineSlotsRef.current = multiEngineSlots;
+
+  // ── Voice-to-Move Execution Engine & Service Wiring ───────────────────────
+  const handleUndoVoice = useCallback(() => {
+    const snap = voiceUndoStackRef.current.pop();
+    if (!snap) return;
+    setIsAutoPlaying(false);
+    setAnalysisWs(snap.analysisWs);
+    setGameWs(snap.gameWs);
+    setShowThreat(snap.showThreat);
+    flashVoiceTargetSquare(null);
+    setVoiceState((prev) => ({
+      ...prev,
+      lastSummary: 'Reverted',
+      canUndo: voiceUndoStackRef.current.length > 0,
+      error: '',
+      unmatched: false,
+    }));
+    if (voiceStateRef.current.mode === 'idle') {
+      flashVoiceBanner(2600);
+    }
+  }, [flashVoiceTargetSquare, flashVoiceBanner]);
+
+  const handleCancelVoice = useCallback(() => {
+    pttHeldRef.current = false;
+    pttWasContinuousRef.current = false;
+    voiceServiceRef.current?.stopListening({ keepMicWarm: false });
+    if (voiceBannerTimerRef.current) {
+      clearTimeout(voiceBannerTimerRef.current);
+      voiceBannerTimerRef.current = null;
+    }
+    setVoiceState((prev) => ({
+      ...prev,
+      mode: 'idle',
+      isSpeaking: false,
+      audioLevel: 0,
+      transcribing: false,
+      waitingForEngine: false,
+      capsuleBanner: false,
+      error: '',
+    }));
+  }, []);
+
+  const executeVoicePlan = useCallback(
+    async (plan) => {
+      if (!plan || plan.ignored) return;
+
+      if (!plan.actions || plan.actions.length === 0) {
+        setVoiceState((prev) => ({
+          ...prev,
+          lastTranscript: plan.raw,
+          lastSummary: '',
+          unmatched: true,
+          error: '',
+        }));
+        if (voiceStateRef.current.mode === 'idle') flashVoiceBanner(3400);
+        return;
+      }
+
+      // Handle pure stop_listening or undo_voice without pushing onto undo stack
+      if (plan.actions.length === 1 && plan.actions[0].type === 'stop_listening') {
+        handleCancelVoice();
+        return;
+      }
+      if (plan.actions.length === 1 && plan.actions[0].type === 'undo_voice') {
+        if (voiceUndoStackRef.current.length > 0) {
+          handleUndoVoice();
+        } else {
+          stepNavigate(-1);
+          setVoiceState((prev) => ({
+            ...prev,
+            lastTranscript: plan.raw,
+            lastSummary: 'Back 1',
+            unmatched: false,
+            error: '',
+          }));
+          if (voiceStateRef.current.mode === 'idle') flashVoiceBanner(2800);
+        }
+        return;
+      }
+
+      // Snapshot current workspace state so multi-step commands can be reverted in one click / "undo that"
+      const isMutating = plan.actions.some(
+        (a) => !['copy_fen', 'copy_pgn', 'stop_listening', 'undo_voice'].includes(a.type)
+      );
+      if (isMutating) {
+        voiceUndoStackRef.current.push({
+          mode: modeRef.current,
+          analysisWs: analysisWsRef.current,
+          gameWs: gameWsRef.current,
+          showThreat: showThreatRef.current,
+        });
+        if (voiceUndoStackRef.current.length > 10) {
+          voiceUndoStackRef.current.shift();
+        }
+      }
+
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      const summaryParts = [];
+      let lastSquare = null;
+      let lastError = '';
+
+      const resolveEngineLinesForFen = (fen, engineQuery) => {
+        const slots = multiEngineSlotsRef.current || [];
+        if (engineQuery) {
+          const q = engineQuery.toLowerCase();
+          const matched = slots.find((s) => s.name?.toLowerCase().includes(q));
+          if (matched && positionRef.current === fen && matched.lines?.length > 0) {
+            return matched.lines;
+          }
+        }
+        if (positionRef.current === fen) {
+          if (slots[0]?.lines?.length > 0) return slots[0].lines;
+          if (engineLinesRef.current?.length > 0) return engineLinesRef.current;
+        }
+        const cached = evalCacheRef.current.get(fen);
+        if (cached?.lines?.length > 0) return cached.lines;
+        return [];
+      };
+
+      const waitForEngineLine = async (fen, lineIndex, engineQuery) => {
+        const existing = resolveEngineLinesForFen(fen, engineQuery);
+        if (existing[lineIndex]?.uciMoves?.length > 0) return existing[lineIndex];
+
+        // If user asked for Line #4 or #5 while Multi-PV is lower, auto-expand Multi-PV
+        if (lineIndex + 1 > multiPv && lineIndex + 1 <= 5) {
+          setMultiPv(lineIndex + 1);
+        }
+
+        const hasLiveEngine = runningProfileIdsRef.current.some(
+          (id) => !pausedSlotsRef.current[id] && loadedSlotPathsRef.current.has(id)
+        );
+        if (!hasLiveEngine) return null;
+
+        setVoiceState((prev) => ({
+          ...prev,
+          waitingForEngine: true,
+          statusText: `Waiting for Line #${lineIndex + 1}…`,
+        }));
+
+        const deadline = performance.now() + 3400;
+        while (performance.now() < deadline) {
+          await sleep(85);
+          const lines = resolveEngineLinesForFen(fen, engineQuery);
+          if (lines[lineIndex]?.uciMoves?.length > 0) {
+            setVoiceState((prev) => ({ ...prev, waitingForEngine: false, statusText: '' }));
+            return lines[lineIndex];
+          }
+        }
+        setVoiceState((prev) => ({ ...prev, waitingForEngine: false, statusText: '' }));
+        return null;
+      };
+
+      const syncAnalysisCursor = (nextNodeId) => {
+        const node = treeNodesRef.current[nextNodeId];
+        if (!node) return;
+        activeNodeIdRef.current = nextNodeId;
+        positionRef.current = node.fen;
+        if (modeRef.current === 'analysis') {
+          analysisWsRef.current = {
+            ...analysisWsRef.current,
+            activeNodeId: nextNodeId,
+            position: node.fen,
+          };
+        }
+        setActiveNodeId(nextNodeId);
+      };
+
+      for (const act of plan.actions) {
+        if (act.type === 'stop_listening') {
+          handleCancelVoice();
+          return;
+        }
+
+        if (act.type === 'undo_voice') {
+          handleUndoVoice();
+          continue;
+        }
+
+        if (act.type === 'goto_move') {
+          if (modeRef.current !== 'analysis') {
+            lastError = 'Move jumping is available in Analysis mode';
+            continue;
+          }
+          setIsAutoPlaying(false);
+          let nodeId = act.resolvedNodeId;
+          if (!nodeId || !treeNodesRef.current[nodeId]) {
+            const res = resolveMoveNumberNodes(
+              treeNodesRef.current,
+              activeNodeIdRef.current,
+              ROOT_ID,
+              act.moveNumber,
+              act.side,
+              act.before
+            );
+            nodeId = res.primaryId;
+          }
+          if (nodeId && treeNodesRef.current[nodeId]) {
+            syncAnalysisCursor(nodeId);
+            if (moveSoundsRef.current) playChessSound('move');
+            summaryParts.push(act.label);
+            await sleep(35);
+          } else {
+            lastError = `Move ${act.moveNumber} not found in this game`;
+          }
+          continue;
+        }
+
+        if (act.type === 'step_nav') {
+          if (modeRef.current !== 'analysis') {
+            if (act.delta < 0) {
+              handleTakeback();
+              summaryParts.push('Takeback');
+            }
+            continue;
+          }
+          setIsAutoPlaying(false);
+          const steps = Math.abs(act.delta);
+          const dir = act.delta < 0 ? -1 : 1;
+          let curr = activeNodeIdRef.current;
+          for (let s = 0; s < steps; s++) {
+            const nextId =
+              dir < 0
+                ? treeNodesRef.current[curr]?.parentId
+                : treeNodesRef.current[curr]?.childrenIds?.[0];
+            if (!nextId) break;
+            curr = nextId;
+          }
+          if (curr !== activeNodeIdRef.current && treeNodesRef.current[curr]) {
+            syncAnalysisCursor(curr);
+            if (moveSoundsRef.current) playChessSound('move');
+            summaryParts.push(act.label);
+            await sleep(35);
+          }
+          continue;
+        }
+
+        if (act.type === 'goto_start') {
+          if (modeRef.current === 'analysis') {
+            syncAnalysisCursor(ROOT_ID);
+            goFirst();
+            summaryParts.push('Start');
+            await sleep(35);
+          }
+          continue;
+        }
+
+        if (act.type === 'goto_end') {
+          if (modeRef.current === 'analysis') {
+            let curr = activeNodeIdRef.current;
+            while (treeNodesRef.current[curr]?.childrenIds?.length > 0) {
+              curr = treeNodesRef.current[curr].childrenIds[0];
+            }
+            syncAnalysisCursor(curr);
+            goLast();
+            summaryParts.push('End');
+            await sleep(35);
+          }
+          continue;
+        }
+
+        if (act.type === 'goto_mainline') {
+          if (modeRef.current === 'analysis') {
+            const mainSet = new Set();
+            let m = ROOT_ID;
+            while (m && treeNodesRef.current[m] && !mainSet.has(m)) {
+              mainSet.add(m);
+              m = treeNodesRef.current[m].childrenIds?.[0] || null;
+            }
+            let curr = activeNodeIdRef.current;
+            while (curr && !mainSet.has(curr) && treeNodesRef.current[curr]?.parentId) {
+              curr = treeNodesRef.current[curr].parentId;
+            }
+            if (curr && treeNodesRef.current[curr]) {
+              syncAnalysisCursor(curr);
+              summaryParts.push('Main line');
+              await sleep(35);
+            }
+          }
+          continue;
+        }
+
+        if (act.type === 'switch_variation') {
+          if (modeRef.current === 'analysis') {
+            const node = treeNodesRef.current[activeNodeIdRef.current];
+            const parent = node?.parentId ? treeNodesRef.current[node.parentId] : null;
+            if (parent && parent.childrenIds.length > 1) {
+              const curIdx = parent.childrenIds.indexOf(node.id);
+              const nextIdx =
+                (curIdx + (act.direction > 0 ? 1 : -1) + parent.childrenIds.length) %
+                parent.childrenIds.length;
+              const nextId = parent.childrenIds[nextIdx];
+              syncAnalysisCursor(nextId);
+              summaryParts.push(treeNodesRef.current[nextId].san || act.label);
+              await sleep(35);
+            }
+          }
+          continue;
+        }
+
+        if (act.type === 'promote_variation') {
+          if (modeRef.current === 'analysis') {
+            handlePromoteVariation(activeNodeIdRef.current);
+            summaryParts.push('Promoted');
+          }
+          continue;
+        }
+
+        if (act.type === 'delete_variation') {
+          if (modeRef.current === 'analysis') {
+            handleDeleteVariation(activeNodeIdRef.current);
+            summaryParts.push('Deleted variation');
+          }
+          continue;
+        }
+
+        if (act.type === 'play_moves') {
+          setIsAutoPlaying(false);
+          const playedSans = [];
+          const movesList = act.moves || [];
+          for (let mi = 0; mi < movesList.length; mi++) {
+            const mv = movesList[mi];
+            if (modeRef.current === 'game') {
+              // In Game mode, only allow the player's own move when it's their turn
+              const turn = (positionRef.current.split(' ')[1] || 'w');
+              const myTurn = gameWsRef.current.playerSide === 'white' ? 'w' : 'b';
+              if (turn !== myTurn || gameWsRef.current.resultText) break;
+              const ok = handleBoardMove({ from: mv.from, to: mv.to, promotion: mv.promotion });
+              if (!ok) break;
+              playedSans.push(mv.san);
+              lastSquare = mv.to;
+              break;
+            } else {
+              const ok = playMoveOnTree(
+                { from: mv.from, to: mv.to, promotion: mv.promotion },
+                'analysis'
+              );
+              if (!ok) break;
+              playedSans.push(mv.san);
+              lastSquare = mv.to;
+              flashVoiceTargetSquare(mv.to);
+              if (mi + 1 < movesList.length) {
+                await sleep(70);
+              }
+            }
+          }
+          if (playedSans.length > 0) {
+            summaryParts.push(playedSans.join(' '));
+          }
+          continue;
+        }
+
+        if (act.type === 'play_line') {
+          if (modeRef.current !== 'analysis') {
+            lastError = 'Engine lines are available in Analysis mode';
+            continue;
+          }
+          setIsAutoPlaying(false);
+          const targetFen = positionRef.current;
+          const line = await waitForEngineLine(targetFen, act.lineIndex, act.engineQuery);
+          if (!line || !line.uciMoves?.length) {
+            lastError = `Line #${act.lineIndex + 1} unavailable (load an engine or wait for analysis)`;
+            continue;
+          }
+          const plies = Math.min(act.plies || 1, line.uciMoves.length);
+          const playedSans = [];
+          for (let k = 0; k < plies; k++) {
+            const uci = line.uciMoves[k];
+            if (!uci || uci.length < 4) break;
+            const ok = playMoveOnTree(
+              { from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] || undefined },
+              'analysis'
+            );
+            if (!ok) break;
+            playedSans.push(line.moves?.[k] || uci);
+            lastSquare = uci.slice(2, 4);
+            flashVoiceTargetSquare(lastSquare);
+            if (k + 1 < plies) {
+              await sleep(70);
+            }
+          }
+          if (playedSans.length > 0) {
+            summaryParts.push(`Line #${act.lineIndex + 1} (${playedSans.join(' ')})`);
+          }
+          continue;
+        }
+
+        if (act.type === 'flip_board') {
+          if (act.orientation === 'white') setBoardFlipped(false);
+          else if (act.orientation === 'black') setBoardFlipped(true);
+          else setBoardFlipped((f) => !f);
+          summaryParts.push(act.label);
+          continue;
+        }
+
+        if (act.type === 'toggle_threat') {
+          if (modeRef.current === 'analysis') {
+            setShowThreat((t) => (act.value === 'toggle' ? !t : Boolean(act.value)));
+            summaryParts.push(act.label);
+          }
+          continue;
+        }
+
+        if (act.type === 'toggle_engine') {
+          setIsEnginePaused((p) =>
+            act.value === 'pause' ? true : act.value === 'resume' ? false : !p
+          );
+          summaryParts.push(act.label);
+          continue;
+        }
+
+        if (act.type === 'toggle_autoplay') {
+          if (modeRef.current === 'analysis') {
+            if (act.value === 'stop') setIsAutoPlaying(false);
+            else if (act.value === 'start' && !isAutoPlayingRef.current) toggleAutoPlay();
+            else toggleAutoPlay();
+            summaryParts.push(act.label);
+          }
+          continue;
+        }
+
+        if (act.type === 'copy_fen') {
+          handleCopyFen();
+          summaryParts.push('Copied FEN');
+          continue;
+        }
+
+        if (act.type === 'copy_pgn') {
+          handleCopyPgn();
+          summaryParts.push('Copied PGN');
+          continue;
+        }
+
+        if (act.type === 'clear_drawings') {
+          setClearDrawingsTick((t) => t + 1);
+          summaryParts.push('Cleared drawings');
+          continue;
+        }
+
+        if (act.type === 'new_analysis') {
+          handleNewAnalysis();
+          summaryParts.push('New analysis');
+          continue;
+        }
+
+        if (act.type === 'play_from_here') {
+          if (!getTerminalEval(positionRef.current)) {
+            setIsAutoPlaying(false);
+            setNewGameStartFen(positionRef.current);
+            setNewGameOpen(true);
+            summaryParts.push('Play from here');
+          }
+          continue;
+        }
+
+        if (act.type === 'takeback') {
+          if (modeRef.current === 'game') {
+            handleTakeback();
+            summaryParts.push('Takeback');
+          } else {
+            let curr = activeNodeIdRef.current;
+            for (let s = 0; s < (act.count || 1); s++) {
+              const pid = treeNodesRef.current[curr]?.parentId;
+              if (!pid) break;
+              curr = pid;
+            }
+            if (curr !== activeNodeIdRef.current) {
+              activeNodeIdRef.current = curr;
+              positionRef.current = treeNodesRef.current[curr].fen;
+              setActiveNodeId(curr);
+              summaryParts.push(act.label);
+            }
+          }
+        }
+      }
+
+      if (lastSquare) {
+        flashVoiceTargetSquare(lastSquare);
+      }
+
+      setVoiceState((prev) => ({
+        ...prev,
+        lastTranscript: plan.raw,
+        lastSummary: summaryParts.join(' · ') || plan.summary,
+        unmatched: summaryParts.length === 0 && !lastError,
+        error: lastError,
+        canUndo: voiceUndoStackRef.current.length > 0,
+      }));
+
+      if (voiceStateRef.current.mode === 'idle') {
+        flashVoiceBanner(4500);
+      }
+    },
+    [
+      multiPv,
+      handleCancelVoice,
+      handleUndoVoice,
+      stepNavigate,
+      setActiveNodeId,
+      goFirst,
+      goLast,
+      handlePromoteVariation,
+      handleDeleteVariation,
+      handleBoardMove,
+      playMoveOnTree,
+      flashVoiceTargetSquare,
+      flashVoiceBanner,
+      setBoardFlipped,
+      setIsEnginePaused,
+      toggleAutoPlay,
+      handleCopyFen,
+      handleCopyPgn,
+      handleNewAnalysis,
+      handleTakeback,
+    ]
+  );
+
+  // Initialize singleton VoiceEngineService cleanly once
+  const executeVoicePlanRef = useRef(executeVoicePlan);
+  executeVoicePlanRef.current = executeVoicePlan;
+
+  useEffect(() => {
+    const svc = new VoiceEngineService({
+      getDynamicPrompt: () => {
+        const lines = multiEngineSlotsRef.current?.[0]?.lines || engineLinesRef.current || [];
+        return buildDynamicWhisperPrompt(positionRef.current, lines);
+      },
+      getLegalMoveHotwords: () => buildLegalMoveHotwords(positionRef.current),
+      onModelStatus: (msg) => {
+        setVoiceState((prev) => ({
+          ...prev,
+          loading: msg.status === 'loading',
+          statusText: msg.message || prev.statusText,
+          error: '',
+        }));
+      },
+      onModelProgress: (msg) => {
+        setVoiceState((prev) => ({
+          ...prev,
+          loading: true,
+          loadProgress: typeof msg.progress === 'number' ? msg.progress : prev.loadProgress,
+          statusText:
+            msg.message ||
+            (msg.totalMb > 0
+              ? `Downloading model (${msg.loadedMb}/${msg.totalMb} MB)…`
+              : `Downloading model…`),
+        }));
+      },
+      onModelReady: (msg) => {
+        setVoiceState((prev) => ({
+          ...prev,
+          loading: false,
+          loadProgress: 100,
+          ready: true,
+          readyLabel: msg.label || prev.readyLabel,
+          device: msg.device || prev.device,
+          statusText: '',
+          error: '',
+        }));
+      },
+      onModeChange: ({ mode: nextMode }) => {
+        setVoiceState((prev) => ({
+          ...prev,
+          mode: nextMode,
+          ...(nextMode !== 'idle' ? { error: '' } : {}),
+        }));
+      },
+      onSpeechStart: () => {
+        setVoiceState((prev) => ({
+          ...prev,
+          isSpeaking: true,
+          error: '',
+          unmatched: false,
+        }));
+      },
+      onAudioLevel: ({ level, isSpeaking }) => {
+        setVoiceState((prev) => {
+          if (
+            Math.abs((prev.audioLevel || 0) - level) < 0.03 &&
+            prev.isSpeaking === isSpeaking
+          ) {
+            return prev;
+          }
+          return { ...prev, audioLevel: level, isSpeaking };
+        });
+      },
+      onTranscribing: ({ active }) => {
+        setVoiceState((prev) => ({ ...prev, transcribing: active }));
+      },
+      onTranscript: async ({ text, latencyMs }) => {
+        if (typeof latencyMs === 'number') {
+          setVoiceState((prev) => ({ ...prev, lastLatencyMs: latencyMs }));
+        }
+        const plan = parseVoiceCommandStream(text, {
+          fen: positionRef.current,
+          treeNodes: treeNodesRef.current,
+          activeNodeId: activeNodeIdRef.current,
+          rootId: ROOT_ID,
+          mode: modeRef.current,
+          engineLines: multiEngineSlotsRef.current?.[0]?.lines || engineLinesRef.current || [],
+          engineNames: (multiEngineSlotsRef.current || []).map((s) => s.name),
+          getCachedLinesForFen: (fen) => evalCacheRef.current.get(fen)?.lines || null,
+        });
+        await executeVoicePlanRef.current?.(plan);
+      },
+      onError: (message) => {
+        setVoiceState((prev) => ({
+          ...prev,
+          loading: false,
+          transcribing: false,
+          waitingForEngine: false,
+          error: message,
+        }));
+        if (voiceStateRef.current.mode === 'idle') {
+          flashVoiceBanner(5000);
+        }
+      },
+    });
+    svc.configure(voiceSettingsRef.current);
+    voiceServiceRef.current = svc;
+
+    return () => {
+      if (voiceTargetTimerRef.current) clearTimeout(voiceTargetTimerRef.current);
+      if (voiceBannerTimerRef.current) clearTimeout(voiceBannerTimerRef.current);
+      svc.dispose().catch(() => {});
+      voiceServiceRef.current = null;
+    };
+  }, [flashVoiceBanner]);
+
+  const handleToggleVoice = useCallback(async () => {
+    const svc = voiceServiceRef.current;
+    if (!svc) return;
+    if (voiceStateRef.current.mode === 'continuous' || voiceStateRef.current.mode === 'ptt') {
+      svc.stopListening({ keepMicWarm: false });
+      setVoiceState((prev) => ({
+        ...prev,
+        mode: 'idle',
+        isSpeaking: false,
+        audioLevel: 0,
+        capsuleBanner: false,
+      }));
+      return;
+    }
+    try {
+      setVoiceState((prev) => ({
+        ...prev,
+        error: '',
+        unmatched: false,
+        lastTranscript: '',
+        lastSummary: '',
+      }));
+      svc.configure(voiceSettingsRef.current);
+      await svc.startContinuous();
+    } catch (err) {
+      setVoiceState((prev) => ({
+        ...prev,
+        loading: false,
+        mode: 'idle',
+        error: err?.message || 'Unable to start Voice-to-Move',
+      }));
+      flashVoiceBanner(5500);
+    }
+  }, [flashVoiceBanner]);
+
+  const handleBeginPushToTalk = useCallback(async () => {
+    if (pttHeldRef.current) return;
+    const svc = voiceServiceRef.current;
+    if (!svc) return;
+    pttHeldRef.current = true;
+    pttWasContinuousRef.current = voiceStateRef.current.mode === 'continuous';
+    try {
+      svc.configure(voiceSettingsRef.current);
+      await svc.beginPushToTalk();
+      if (!pttHeldRef.current) {
+        // User released V before model/mic finished warming up
+        svc.endPushToTalk(pttWasContinuousRef.current);
+      }
+    } catch (err) {
+      pttHeldRef.current = false;
+      setVoiceState((prev) => ({
+        ...prev,
+        loading: false,
+        mode: 'idle',
+        error: err?.message || 'Unable to start Push-to-Talk',
+      }));
+      flashVoiceBanner(5000);
+    }
+  }, [flashVoiceBanner]);
+
+  const handleEndPushToTalk = useCallback(() => {
+    if (!pttHeldRef.current) return;
+    pttHeldRef.current = false;
+    voiceServiceRef.current?.endPushToTalk(pttWasContinuousRef.current);
+    if (!pttWasContinuousRef.current) {
+      flashVoiceBanner(4500);
+    }
+  }, [flashVoiceBanner]);
+
+  const handlePreloadVoiceModel = useCallback(async () => {
+    const svc = voiceServiceRef.current;
+    if (!svc) return;
+    try {
+      svc.configure(voiceSettingsRef.current);
+      await svc.ensureModelReady();
+    } catch (err) {
+      setVoiceState((prev) => ({
+        ...prev,
+        loading: false,
+        error: err?.message || 'Failed to load Whisper model',
+      }));
+    }
+  }, []);
+
+  voiceHandlersRef.current = {
+    cancelVoice: handleCancelVoice,
+    beginPushToTalk: handleBeginPushToTalk,
+    endPushToTalk: handleEndPushToTalk,
+  };
+
   // Derive board arrows directly from multiEngineSlots so every arrow matches its exact engine line color 1-to-1
   const boardArrows = useMemo(() => {
     if (mode !== 'analysis') return [];
@@ -3291,6 +4129,8 @@ export default function App() {
                 arrows={boardArrows}
                 interactive={mode === 'analysis' || (!engineMoving && !gameResultText)}
                 allowedColor={mode === 'game' ? (playerSide === 'white' ? 'w' : 'b') : null}
+                voiceTargetSquare={voiceTargetSquare}
+                clearDrawingsTick={clearDrawingsTick}
                 onMove={handleBoardMove}
                 onWheelNavigate={mode === 'analysis' ? stepNavigate : null}
               />
@@ -3364,6 +4204,10 @@ export default function App() {
                   );
                 }}
                 gameOver={Boolean(gameResultText)}
+                voiceState={voiceState}
+                onToggleVoice={handleToggleVoice}
+                onCancelVoice={handleCancelVoice}
+                onUndoVoice={handleUndoVoice}
               />
 
               {mode === 'analysis' && (
@@ -3464,6 +4308,10 @@ export default function App() {
         appliedOptions={appliedOptions}
         onApplyUciOption={handleApplyUciOption}
         onTriggerUciButton={handleTriggerUciButton}
+        voiceSettings={voiceSettings}
+        setVoiceSettings={setVoiceSettings}
+        voiceRuntimeStatus={voiceState}
+        onPreloadVoiceModel={handlePreloadVoiceModel}
       />
 
       <AddEngineModal
